@@ -7,6 +7,7 @@
 #include <string>
 
 #include "AnxCredentialStore.h"
+#include "AnxSettingsFieldEdit.h"
 #include "AnxSyncActivity.h"
 #include "AnxWebDavClient.h"
 #include "MappedInputManager.h"
@@ -17,6 +18,10 @@
 // Not host-compiled: depends on the Activity framework, GfxRenderer and the
 // keyboard activity. Modeled closely on OpdsSettingsActivity, which is the
 // closest existing screen (a URL + credentials edit flow for a remote service).
+//
+// The rules for what an empty entry means, and what each field prefills with, live in
+// lib/AnxSync/AnxSettingsFieldEdit so they can be tested on the host; this file only
+// wires them to the keyboard.
 
 namespace {
 // Row order. Kept as an enum so the render callbacks and handleSelection cannot
@@ -96,14 +101,20 @@ void AnxSyncSettingsActivity::handleSelection() {
 
   if (selectedIndex == kUrl) {
     // Prefill with a scheme so the user does not have to type one on an e-ink
-    // keyboard; setBaseUrl() strips a bare scheme back to empty.
-    const std::string prefill = store.getBaseUrl().empty() ? "https://" : store.getBaseUrl();
+    // keyboard; setBaseUrl() strips a bare scheme back to empty. Both rules are in
+    // SettingsFieldEdit, which is covered by tests/host/test_settings_field_edit.cpp.
+    const std::string prefill =
+        anx::SettingsFieldEdit::prefill(anx::SettingsFieldEdit::Field::Url, store.getBaseUrl());
     auto handler = [this](const ActivityResult& result) {
       if (result.isCancelled) return;
       const auto& kb = std::get<KeyboardResult>(result.data);
-      std::string text = kb.text;
-      if (text == "https://" || text == "http://") text.clear();
-      AnxCredentialStore::getInstance().setBaseUrl(text);
+      const std::string text = kb.text;
+      if (anx::SettingsFieldEdit::decide(anx::SettingsFieldEdit::Field::Url, text) ==
+          anx::SettingsFieldEdit::Action::Clear) {
+        AnxCredentialStore::getInstance().setBaseUrl(std::string());
+      } else {
+        AnxCredentialStore::getInstance().setBaseUrl(text);
+      }
       save();
       requestUpdate();
     };
@@ -135,7 +146,9 @@ void AnxSyncSettingsActivity::handleSelection() {
       // An empty entry means "leave the stored password alone". Without this a
       // user who opens the field and confirms without typing would erase a
       // working password - on an e-ink keyboard that is a silently broken sync.
-      if (!kb.text.empty()) {
+      // The rule lives in SettingsFieldEdit, tested on the host.
+      if (anx::SettingsFieldEdit::decide(anx::SettingsFieldEdit::Field::Password, kb.text) ==
+          anx::SettingsFieldEdit::Action::Set) {
         AnxCredentialStore::getInstance().setPassword(kb.text);
       }
       save();
@@ -222,7 +235,8 @@ void AnxSyncSettingsActivity::render(RenderLock&&) {
           case kUsername:
             return store.getUsername().empty() ? std::string(tr(STR_NOT_SET)) : store.getUsername();
           case kPassword:
-            return store.getPassword().empty() ? std::string(tr(STR_NOT_SET)) : std::string("******");
+            return store.getPassword().empty() ? std::string(tr(STR_NOT_SET))
+                                               : std::string(anx::SettingsFieldEdit::kPasswordMask);
           case kWifiOnly:
             return store.getOnlySyncOnWifi() ? std::string(tr(STR_STATE_ON)) : std::string(tr(STR_STATE_OFF));
           case kOnWake:
