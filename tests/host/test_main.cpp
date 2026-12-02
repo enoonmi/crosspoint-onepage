@@ -10,6 +10,7 @@ void runProgressLocatorTests();
 void runProgressBridgeTests();
 void runScanMetadataTests();
 void runMemoryBudgetTests();
+void runPropfindTruncationTests();
 
 int main() {
   std::printf("AnxSync host tests (pure logic, no Arduino dependency)\n\n");
@@ -21,5 +22,6 @@ int main() {
   runProgressBridgeTests();
   runScanMetadataTests();
   runMemoryBudgetTests();
+  runPropfindTruncationTests();
   return anxtest::summary();
 }
