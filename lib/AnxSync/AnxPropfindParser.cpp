@@ -322,13 +322,40 @@ bool PropfindParser::parse(const char* xml, size_t length, std::vector<PropfindE
           p = (after == nullptr) ? end : after;
         }
         if (ok && !text.empty()) {
+          // A length is a decimal string from a document this device did not write, so
+          // it needs both an overflow guard and a plausibility bound:
+          //
+          //   - `value * 10` on a 20-digit string is signed overflow, which is
+          //     undefined behaviour in C++, not a wrapped number the compiler has to
+          //     produce predictably
+          //   - a merely large value is not UB but is still not a book; the sync
+          //     compares it against the local file size, so an absurd length makes the
+          //     book re-download every sync or never update again
+          //
+          // Falling back to 0 on either is safe because 0 is the parser's existing
+          // "unknown" signal and buildSyncPlan already treats it as "no comparison
+          // possible". tests/host/test_number_bounds.cpp pins this.
           int64_t value = 0;
           bool numeric = true;
           for (char c : text) {
-            if (c < '0' || c > '9') { numeric = false; break; }
+            if (c < '0' || c > '9') {
+              numeric = false;
+              break;
+            }
+            // Guard before multiplying: once value exceeds kMax/10, `value * 10`
+            // either overflows int64 or lands past the bound, so both cases are
+            // rejected here without ever performing the multiply.
+            if (value > kMaxPlausibleContentLength / 10) {
+              numeric = false;
+              break;
+            }
             value = value * 10 + (c - '0');
+            if (value > kMaxPlausibleContentLength) {
+              numeric = false;
+              break;
+            }
           }
-          if (numeric) entry.contentLength = value;
+          entry.contentLength = numeric ? value : 0;
         }
         continue;
       }
