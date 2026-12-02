@@ -16,6 +16,7 @@
 #include "AnxMemoryBudget.h"
 #include "AnxPathMap.h"
 #include "AnxPropfindParser.h"
+#include "AnxWebDavStatus.h"
 
 // NOTE: not host-compiled: depends on esp_http_client, WiFi and HalStorage.
 // Ported from the esp_http_client usage in lib/KOReaderSync/KOReaderSyncClient.cpp
@@ -251,9 +252,13 @@ AnxWebDavClient::Error AnxWebDavClient::listBooks(std::vector<anx::RemoteFile>& 
           static_cast<unsigned>(buf.len));
 
   if (err != ESP_OK) return NETWORK_ERROR;
-  if (lastHttpCode == 401 || lastHttpCode == 403) return AUTH_FAILED;
-  if (lastHttpCode == 404) return NOT_FOUND;
-  if (lastHttpCode != 207 && lastHttpCode != 200) return SERVER_ERROR;
+  // Status handling is shared and tested; see AnxWebDavStatus.
+  switch (anx::WebDavStatus::classify(anx::WebDavStatus::Operation::List, lastHttpCode)) {
+    case anx::WebDavStatus::Outcome::Success: break;
+    case anx::WebDavStatus::Outcome::AuthFailed: return AUTH_FAILED;
+    case anx::WebDavStatus::Outcome::NotFound: return NOT_FOUND;
+    case anx::WebDavStatus::Outcome::ServerError: return SERVER_ERROR;
+  }
   if (buf.len == 0) return PARSE_ERROR;
 
   // A truncated body must not be parsed, because the parser cannot tell.
@@ -343,21 +348,18 @@ AnxWebDavClient::Error AnxWebDavClient::downloadBook(const std::string& name, Pr
     lastHttpCode = esp_http_client_get_status_code(client);
     const int64_t contentLength = esp_http_client_get_content_length(client);
 
-    if (lastHttpCode == 401 || lastHttpCode == 403) {
-      result = AUTH_FAILED;
-    } else if (lastHttpCode == 404) {
-      result = NOT_FOUND;
-    } else if (lastHttpCode != 200) {
-      result = SERVER_ERROR;
-    } else {
-      // A plain unique_ptr<char[]>: makeUniqueNoThrow's array form is the
-      // firmware convention, but the types here are trivial and this keeps the
-      // hot read loop obvious.
-      std::unique_ptr<char[]> buffer(new (std::nothrow) char[READ_CHUNK]);
-      if (!buffer) {
-        LOG_ERR("AnxSync", "OOM allocating read buffer");
-        result = LOW_MEMORY;
-      } else {
+    // Status handling is shared and tested; see AnxWebDavStatus.
+    switch (anx::WebDavStatus::classify(anx::WebDavStatus::Operation::GetFile, lastHttpCode)) {
+      case anx::WebDavStatus::Outcome::Success: {
+        // A plain unique_ptr<char[]>: makeUniqueNoThrow's array form is the
+        // firmware convention, but the types here are trivial and this keeps the
+        // hot read loop obvious.
+        std::unique_ptr<char[]> buffer(new (std::nothrow) char[READ_CHUNK]);
+        if (!buffer) {
+          LOG_ERR("AnxSync", "OOM allocating read buffer");
+          result = LOW_MEMORY;
+          break;
+        }
         size_t total = 0;
         const size_t expected = contentLength > 0 ? static_cast<size_t>(contentLength) : 0;
         while (true) {
@@ -389,7 +391,11 @@ AnxWebDavClient::Error AnxWebDavClient::downloadBook(const std::string& name, Pr
           result = NETWORK_ERROR;
         }
         LOG_DBG("AnxSync", "downloaded %u bytes of %s", static_cast<unsigned>(total), name.c_str());
+        break;
       }
+      case anx::WebDavStatus::Outcome::AuthFailed: result = AUTH_FAILED; break;
+      case anx::WebDavStatus::Outcome::NotFound: result = NOT_FOUND; break;
+      case anx::WebDavStatus::Outcome::ServerError: result = SERVER_ERROR; break;
     }
   }
 
@@ -482,9 +488,13 @@ AnxWebDavClient::Error AnxWebDavClient::putProgress(const std::string& json) {
   LOG_DBG("AnxSync", "PUT progress status=%d", lastHttpCode);
 
   if (err != ESP_OK) return NETWORK_ERROR;
-  if (lastHttpCode == 401 || lastHttpCode == 403) return AUTH_FAILED;
-  // 201 Created and 204 No Content are both normal for WebDAV PUT.
-  if (lastHttpCode == 200 || lastHttpCode == 201 || lastHttpCode == 204) return OK;
+  // Status handling is shared and tested; see AnxWebDavStatus.
+  switch (anx::WebDavStatus::classify(anx::WebDavStatus::Operation::PutFile, lastHttpCode)) {
+    case anx::WebDavStatus::Outcome::Success: return OK;
+    case anx::WebDavStatus::Outcome::AuthFailed: return AUTH_FAILED;
+    case anx::WebDavStatus::Outcome::NotFound: return NOT_FOUND;
+    case anx::WebDavStatus::Outcome::ServerError: return SERVER_ERROR;
+  }
   return SERVER_ERROR;
 }
 
@@ -521,11 +531,15 @@ AnxWebDavClient::Error AnxWebDavClient::getProgress(std::string& out) {
           static_cast<unsigned>(buf.len));
 
   if (err != ESP_OK) return NETWORK_ERROR;
-  if (lastHttpCode == 401 || lastHttpCode == 403) return AUTH_FAILED;
-  // No document yet is the normal first-sync state, not a failure: the caller
+  // Status handling is shared and tested; see AnxWebDavStatus. NOT_FOUND is not a
+  // failure here: no document yet is the normal first-sync state, and the caller
   // treats it as "the phone has nothing to contribute".
-  if (lastHttpCode == 404) return NOT_FOUND;
-  if (lastHttpCode != 200) return SERVER_ERROR;
+  switch (anx::WebDavStatus::classify(anx::WebDavStatus::Operation::GetFile, lastHttpCode)) {
+    case anx::WebDavStatus::Outcome::Success: break;
+    case anx::WebDavStatus::Outcome::AuthFailed: return AUTH_FAILED;
+    case anx::WebDavStatus::Outcome::NotFound: return NOT_FOUND;
+    case anx::WebDavStatus::Outcome::ServerError: return SERVER_ERROR;
+  }
   // Same reasoning as listBooks: a truncated JSON document would either fail to
   // parse or, worse, parse as a valid document missing entries - which the merge
   // would read as "the phone does not have this book".
