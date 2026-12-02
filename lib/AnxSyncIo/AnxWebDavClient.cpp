@@ -38,6 +38,9 @@ struct ResponseBuffer {
   char* data = nullptr;
   size_t len = 0;
   size_t capacity = 0;
+  // Set when the body exceeded MAX_RESPONSE and the tail was dropped. Both callers
+  // that buffer a body must check this before parsing: the parsers cannot tell a
+  // truncated document from a complete one (see test_propfind_truncation.cpp).
   bool overflow = false;
 
   ~ResponseBuffer() { free(data); }
@@ -252,6 +255,24 @@ AnxWebDavClient::Error AnxWebDavClient::listBooks(std::vector<anx::RemoteFile>& 
   if (lastHttpCode == 404) return NOT_FOUND;
   if (lastHttpCode != 207 && lastHttpCode != 200) return SERVER_ERROR;
   if (buf.len == 0) return PARSE_ERROR;
+
+  // A truncated body must not be parsed, because the parser cannot tell.
+  //
+  // tests/host/test_propfind_truncation.cpp pins the parser's behaviour: a
+  // multistatus cut at an entry boundary parses into a shorter but valid list, and
+  // one cut mid-element parses into a fragment. Either way it returns success. So
+  // without this check the sync would compare a partial catalogue against the SD
+  // card, conclude that the missing books no longer exist on the server, and stop
+  // updating them - with nothing reported anywhere.
+  //
+  // Reporting it as a plain server error would be misleading; the response was
+  // well formed, it was just larger than this device can hold. The cap lives in
+  // AnxMemoryBudget, so the message says so.
+  if (buf.overflow) {
+    LOG_ERR("AnxSync", "PROPFIND body exceeds the %u-byte buffer: the result would be a "
+                       "partial catalogue", static_cast<unsigned>(MAX_RESPONSE));
+    return SERVER_ERROR;
+  }
 
   std::vector<anx::PropfindEntry> entries;
   if (!anx::PropfindParser::parse(buf.data, buf.len, entries)) {
@@ -505,6 +526,14 @@ AnxWebDavClient::Error AnxWebDavClient::getProgress(std::string& out) {
   // treats it as "the phone has nothing to contribute".
   if (lastHttpCode == 404) return NOT_FOUND;
   if (lastHttpCode != 200) return SERVER_ERROR;
+  // Same reasoning as listBooks: a truncated JSON document would either fail to
+  // parse or, worse, parse as a valid document missing entries - which the merge
+  // would read as "the phone does not have this book".
+  if (buf.overflow) {
+    LOG_ERR("AnxSync", "progress document exceeds the %u-byte buffer",
+            static_cast<unsigned>(MAX_RESPONSE));
+    return SERVER_ERROR;
+  }
   if (buf.data == nullptr || buf.len == 0) return PARSE_ERROR;
 
   out.assign(buf.data, buf.len);
