@@ -5,9 +5,12 @@
 
 #include <string>
 
+#include "AnxCredentialUrl.h"
+
 // NOTE: not host-compiled: depends on HalStorage (SD card). It *is* compile-checked
 // against tests/host/stubs by tests/host/check_io_layer.py, together with a smoke
-// test of the URL normalisation and credential gating below.
+// test of the credential gating below. URL normalisation and validation now live in
+// lib/AnxSync/AnxCredentialUrl so they are covered by real host tests.
 //
 // Password handling matches the bar the rest of this firmware sets: stored as
 // written, protected only by whatever protects the SD card. OpdsServerStore goes
@@ -101,49 +104,14 @@ AnxCredentialStore& AnxCredentialStore::getInstance() {
 const char* AnxCredentialStore::settingsPath() { return "/.crosspoint/anx.json"; }
 
 void AnxCredentialStore::setBaseUrl(const std::string& url) {
-  std::string normalized = url;
-
-  // Trim surrounding whitespace: a pasted URL routinely carries a trailing
-  // space or newline, which would otherwise corrupt every request path.
-  size_t begin = 0;
-  while (begin < normalized.size() &&
-         (normalized[begin] == ' ' || normalized[begin] == '\t' || normalized[begin] == '\r' ||
-          normalized[begin] == '\n')) {
-    ++begin;
-  }
-  size_t end = normalized.size();
-  while (end > begin && (normalized[end - 1] == ' ' || normalized[end - 1] == '\t' ||
-                         normalized[end - 1] == '\r' || normalized[end - 1] == '\n')) {
-    --end;
-  }
-  normalized = normalized.substr(begin, end - begin);
-
-  // Drop trailing slashes.
-  while (!normalized.empty() && normalized.back() == '/') normalized.pop_back();
-
-  // Drop a trailing "anx" segment. Anx Reader's own settings hint asks for the
-  // writable directory and creates `anx/` underneath, but plenty of people paste
-  // the sync folder itself. Without this, requests would go to
-  // `.../anx/anx/data/file/` and 404 on every sync.
-  const std::string suffix = "/anx";
-  if (normalized.size() > suffix.size() &&
-      normalized.compare(normalized.size() - suffix.size(), suffix.size(), suffix) == 0) {
-    normalized.erase(normalized.size() - suffix.size());
-  }
-
-  baseUrl = normalized;
+  // Normalisation is pure string work and lives in CredentialUrl so it can be tested
+  // on the host; see tests/host/test_credential_url.cpp for the rules and why each
+  // one exists.
+  baseUrl = anx::CredentialUrl::normalize(url);
 }
 
 bool AnxCredentialStore::isConfigured() const {
-  if (baseUrl.empty()) return false;
-
-  const bool http = baseUrl.rfind("http://", 0) == 0;
-  const bool https = baseUrl.rfind("https://", 0) == 0;
-  if (!http && !https) return false;
-
-  // "https://" with no host is not usable.
-  const size_t schemeLen = https ? 8 : 7;
-  return baseUrl.size() > schemeLen;
+  return !baseUrl.empty() && anx::CredentialUrl::isUsable(baseUrl);
 }
 
 bool AnxCredentialStore::hasCredentials() const { return !username.empty() && !password.empty(); }
