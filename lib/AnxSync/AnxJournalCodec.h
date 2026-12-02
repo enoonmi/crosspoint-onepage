@@ -71,6 +71,22 @@ class JournalCodec {
     /** The version byte is not kVersion. */
     UnsupportedVersion,
     /**
+     * A record's percentage is not a finite value in [0,1].
+     *
+     * The percentage is stored as raw float bits, so a corrupted journal - a bad
+     * write, a full card, a power loss - can decode to NaN, infinity or an absurd
+     * value. Accepting it would put a position into a book's progress file that the
+     * reader cannot render and the phone cannot merge.
+     *
+     * Rejecting the file is deliberate rather than skipping the record: if one entry
+     * is untrustworthy the rest are too, and the caller already recovers from a
+     * rejected journal by starting fresh - the next sync rebuilds it from the books.
+     *
+     * tests/host/test_fuzz.cpp found this by flipping every byte of a real journal and
+     * checking what the decoder accepted.
+     */
+    Corrupt,
+    /**
      * The file ended part-way through a record. Records decoded before that point
      * are still returned: a torn tail is what a power loss during save leaves, and
      * the earlier entries are still valid.
