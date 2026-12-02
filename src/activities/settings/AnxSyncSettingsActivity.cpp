@@ -18,10 +18,6 @@
 // Not host-compiled: depends on the Activity framework, GfxRenderer and the
 // keyboard activity. Modeled closely on OpdsSettingsActivity, which is the
 // closest existing screen (a URL + credentials edit flow for a remote service).
-//
-// The rules for what an empty entry means, and what each field prefills with, live in
-// lib/AnxSync/AnxSettingsFieldEdit so they can be tested on the host; this file only
-// wires them to the keyboard.
 
 namespace {
 // Row order. Kept as an enum so the render callbacks and handleSelection cannot
@@ -30,6 +26,7 @@ enum Row {
   kUrl = 0,
   kUsername,
   kPassword,
+  kClearPassword,
   kWifiOnly,
   kOnWake,
   kSyncNow,
@@ -165,6 +162,27 @@ void AnxSyncSettingsActivity::handleSelection() {
     return;
   }
 
+  if (selectedIndex == kClearPassword) {
+    // The password field treats an empty entry as "keep what is stored", which is the
+    // right default on an e-ink keyboard but leaves no way to delete a saved password.
+    // This row is that way: explicit, so it cannot be triggered by an accidental
+    // confirm. Only the password is cleared - the URL and username stay, because
+    // "forget the server entirely" is a different intent and clear() is not offered
+    // here.
+    if (store.getPassword().empty()) {
+      // Nothing to do. Say so rather than showing "saved", which would suggest
+      // something changed.
+      errorLine = tr(STR_ANX_SYNC_NO_PASSWORD_TO_CLEAR);
+      showSaveError = true;
+      requestUpdate();
+      return;
+    }
+    store.setPassword(std::string());
+    save();
+    requestUpdate();
+    return;
+  }
+
   if (selectedIndex == kWifiOnly) {
     store.setOnlySyncOnWifi(!store.getOnlySyncOnWifi());
     save();
@@ -221,6 +239,7 @@ void AnxSyncSettingsActivity::render(RenderLock&&) {
           case kUrl: return std::string(tr(STR_ANX_SYNC_URL));
           case kUsername: return std::string(tr(STR_USERNAME));
           case kPassword: return std::string(tr(STR_PASSWORD));
+          case kClearPassword: return std::string(tr(STR_ANX_SYNC_CLEAR_PASSWORD));
           case kWifiOnly: return std::string(tr(STR_ANX_SYNC_WIFI_ONLY));
           case kOnWake: return std::string(tr(STR_ANX_SYNC_ON_WAKE));
           case kSyncNow: return std::string(tr(STR_ANX_SYNC_NOW));
@@ -237,6 +256,10 @@ void AnxSyncSettingsActivity::render(RenderLock&&) {
           case kPassword:
             return store.getPassword().empty() ? std::string(tr(STR_NOT_SET))
                                                : std::string(anx::SettingsFieldEdit::kPasswordMask);
+          case kClearPassword:
+            // The row is an action, not a value. Showing "set"/"not set" would
+            // suggest a toggle; an empty value keeps it reading as a command.
+            return store.getPassword().empty() ? std::string(tr(STR_NOT_SET)) : std::string();
           case kWifiOnly:
             return store.getOnlySyncOnWifi() ? std::string(tr(STR_STATE_ON)) : std::string(tr(STR_STATE_OFF));
           case kOnWake:
