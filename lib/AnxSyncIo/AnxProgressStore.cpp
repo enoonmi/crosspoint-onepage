@@ -11,6 +11,7 @@
 
 #include <Epub.h>
 
+#include "AnxJournalCodec.h"
 #include "AnxPathMap.h"
 #include "ProgressFile.h"
 
@@ -34,42 +35,10 @@
 
 namespace {
 
-// Journal file magic + version, so a future change can be detected instead of
-// misread as garbage.
-constexpr uint8_t kJournalMagic[4] = {'A', 'N', 'X', 'P'};
-constexpr uint8_t kJournalVersion = 1;
-constexpr size_t kJournalHeaderSize = 5;  // magic + version
-
-// A book path longer than this is not something Anx Reader produces; refusing it
-// keeps a corrupt journal from allocating wildly.
-constexpr size_t kMaxPathLen = 255;
+// The journal byte format lives in JournalCodec so it can be tested on the host;
+// this file keeps only the file I/O around it.
 
 uint16_t readU16(const uint8_t* data) { return static_cast<uint16_t>(data[0] | (data[1] << 8)); }
-
-void appendU16(std::string& out, uint16_t value) {
-  out.push_back(static_cast<char>(value & 0xFF));
-  out.push_back(static_cast<char>((value >> 8) & 0xFF));
-}
-
-void appendU32(std::string& out, uint32_t value) {
-  for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
-}
-
-void appendI64(std::string& out, int64_t value) {
-  const uint64_t bits = static_cast<uint64_t>(value);
-  for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>((bits >> (8 * i)) & 0xFF));
-}
-
-uint32_t readU32(const uint8_t* data) {
-  return static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
-         (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
-}
-
-int64_t readI64(const uint8_t* data) {
-  uint64_t bits = 0;
-  for (int i = 0; i < 8; ++i) bits |= static_cast<uint64_t>(data[i]) << (8 * i);
-  return static_cast<int64_t>(bits);
-}
 
 }  // namespace
 
@@ -144,26 +113,14 @@ bool AnxProgressStore::save() const {
     }
   }
 
-  std::string blob;
-  blob.reserve(kJournalHeaderSize + journal.size() * 64);
-  blob.append(reinterpret_cast<const char*>(kJournalMagic), sizeof(kJournalMagic));
-  blob.push_back(static_cast<char>(kJournalVersion));
-  appendU16(blob, static_cast<uint16_t>(journal.size()));
-
+  // Serialisation is a pure function of the records, tested on the host in
+  // tests/host/test_journal_codec.cpp. This method only owns the file I/O.
+  std::vector<anx::JournalCodec::Record> records;
+  records.reserve(journal.size());
   for (const Entry& entry : journal) {
-    const uint16_t pathLen = static_cast<uint16_t>(std::min(entry.filePath.size(), kMaxPathLen));
-    appendU16(blob, pathLen);
-    const uint8_t flags = 0;  // reserved for future use
-    blob.push_back(static_cast<char>(flags));
-    appendI64(blob, entry.updatedAt);
-    // Percentage is stored as a 32-bit float scaled to [0,1]; four bytes is plenty
-    // for a position that is later quantised to a page anyway.
-    const float asFloat = static_cast<float>(entry.percentage);
-    uint32_t bits = 0;
-    std::memcpy(&bits, &asFloat, sizeof(bits));
-    appendU32(blob, bits);
-    blob.append(entry.filePath.data(), pathLen);
+    records.push_back(anx::JournalCodec::Record{entry.filePath, entry.updatedAt, entry.percentage});
   }
+  const std::string blob = anx::JournalCodec::encode(records);
 
   const std::string finalPath = journalPath();
   const std::string tmpPath = finalPath + ".tmp";
@@ -203,7 +160,9 @@ bool AnxProgressStore::load() {
   HalFile file;
   if (!Storage.openFileForRead("AnxSync", path, file)) return false;
   const size_t size = file.fileSize();
-  if (size < kJournalHeaderSize) {
+  // Anything shorter than the header plus a count cannot be ours; let the codec
+  // report it rather than duplicating the bound here.
+  if (size < anx::JournalCodec::kHeaderSize) {
     LOG_ERR("AnxSync", "journal too small (%u bytes)", static_cast<unsigned>(size));
     return false;
   }
@@ -214,47 +173,33 @@ bool AnxProgressStore::load() {
     return false;
   }
 
-  const uint8_t* data = reinterpret_cast<const uint8_t*>(blob.data());
-  if (std::memcmp(data, kJournalMagic, sizeof(kJournalMagic)) != 0) {
-    LOG_ERR("AnxSync", "journal magic mismatch");
+  // Decoding is a pure function, tested on the host. Truncated is not fatal here:
+  // a power loss during save leaves a valid head and a short tail, and keeping the
+  // records that did decode beats discarding the whole journal. The other statuses
+  // mean the file is not ours or is a version we cannot read.
+  std::vector<anx::JournalCodec::Record> records;
+  const anx::JournalCodec::DecodeStatus status = anx::JournalCodec::decode(blob, records);
+
+  if (status == anx::JournalCodec::DecodeStatus::TooShort ||
+      status == anx::JournalCodec::DecodeStatus::BadMagic ||
+      status == anx::JournalCodec::DecodeStatus::UnsupportedVersion) {
+    LOG_ERR("AnxSync", "journal unreadable: %s", anx::JournalCodec::statusName(status));
     return false;
   }
-  if (data[4] != kJournalVersion) {
-    LOG_ERR("AnxSync", "journal version %u unsupported", data[4]);
-    return false;
+  if (status == anx::JournalCodec::DecodeStatus::Truncated) {
+    LOG_ERR("AnxSync", "journal truncated; keeping %u recoverable entries",
+            static_cast<unsigned>(records.size()));
   }
 
-  size_t offset = kJournalHeaderSize;
-  const uint16_t count = (offset + 2 <= size) ? readU16(data + offset) : 0;
-  offset += 2;
-
-  journal.reserve(count);
-  for (uint16_t i = 0; i < count; ++i) {
-    if (offset + 2 + 1 + 8 + 4 > size) {
-      LOG_ERR("AnxSync", "journal truncated at entry %u", i);
-      break;
-    }
-    const uint16_t pathLen = readU16(data + offset);
-    offset += 2;
-    offset += 1;  // flags
-    const int64_t updatedAt = readI64(data + offset);
-    offset += 8;
-    const uint32_t bits = readU32(data + offset);
-    offset += 4;
-
-    if (offset + pathLen > size) {
-      LOG_ERR("AnxSync", "journal path overflow at entry %u", i);
-      break;
-    }
-    float asFloat = 0.0f;
-    std::memcpy(&asFloat, &bits, sizeof(asFloat));
-
+  journal.reserve(records.size());
+  for (const anx::JournalCodec::Record& record : records) {
     Entry entry;
-    entry.filePath.assign(blob.data() + offset, pathLen);
-    entry.percentage = anx::ProgressJson::clampPercentage(asFloat);
-    entry.updatedAt = updatedAt;
-    offset += pathLen;
-    journal.push_back(entry);
+    entry.filePath = record.filePath;
+    // The codec is format-level and does not know about the [0,1] contract, so the
+    // clamp stays here.
+    entry.percentage = anx::ProgressJson::clampPercentage(record.percentage);
+    entry.updatedAt = record.updatedAt;
+    journal.push_back(std::move(entry));
   }
 
   LOG_DBG("AnxSync", "journal loaded (%u entries)", static_cast<unsigned>(journal.size()));
