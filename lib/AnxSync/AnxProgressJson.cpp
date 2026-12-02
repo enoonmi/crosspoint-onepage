@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "AnxHttpDate.h"
+#include "AnxJournalCodec.h"
 
 namespace anx {
 
@@ -151,6 +152,27 @@ bool parseNumber(const std::string& s, size_t& i, double& out) {
 bool parseInteger(const std::string& s, size_t& i, int64_t& out) {
   double value = 0;
   if (!parseNumber(s, i, value)) return false;
+
+  // Casting a double outside int64's range is undefined behaviour in C++, not merely
+  // a wrong value: the compiler is entitled to assume it cannot happen. The document
+  // comes from the phone, so a hand-edited or clock-skewed file can contain anything,
+  // and "undefined" on an ESP32 means whatever the optimiser chose.
+  //
+  // The bounds are the same ones JournalCodec enforces. A timestamp outside them
+  // cannot be a real position anyway - and a value like INT64_MAX would win every
+  // merge forever, latching that book so its progress never syncs again.
+  //
+  // Rejecting the whole document rather than clamping: a timestamp the phone could not
+  // have written suggests the file is not what it claims to be, and the caller already
+  // treats a failed parse as "the phone has nothing to contribute".
+  constexpr double kMin = static_cast<double>(JournalCodec::kMinPlausibleTimestamp);
+  constexpr double kMax = static_cast<double>(JournalCodec::kMaxPlausibleTimestamp);
+  if (!(value >= kMin && value <= kMax)) {
+    // Written as a negated range test so NaN is rejected too: NaN fails both
+    // comparisons, making the whole expression true.
+    return false;
+  }
+
   out = static_cast<int64_t>(value);
   return true;
 }
