@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace anx {
@@ -19,6 +20,10 @@ namespace anx {
  *
  * This translation unit is deliberately free of Arduino / ESP-IDF headers so it
  * can be compiled and unit-tested on the host.
+ *
+ * <cstddef> is included explicitly for `size_t`: it used to arrive transitively on
+ * MSVC x64, which hid the fact that the header was not self-contained. The real
+ * riscv32-esp-elf toolchain rejects the declaration without it.
  */
 class HttpDate {
  public:
