@@ -68,6 +68,10 @@ std::vector<anx::LocalFile> scanLocalBooks() {
 
 void AnxSyncActivity::onEnter() {
   Activity::onEnter();
+  // A fresh run, not a transition: the phase goes back to the start whatever the last
+  // run ended on, so this assigns directly rather than through advanceTo(). Routing it
+  // through advanceTo would log a spurious "illegal transition" from the previous
+  // run's terminal phase on every re-entry.
   phase = Phase::NeedWifi;
   statusLine.clear();
   errorLine.clear();
@@ -111,13 +115,27 @@ void AnxSyncActivity::startSync() {
     return;
   }
 
-  phase = Phase::Listing;
+  advanceTo(Phase::Listing);
   statusLine = tr(STR_ANX_SYNC_HINT);
   requestUpdate();
 }
 
+void AnxSyncActivity::advanceTo(Phase next) {
+  // The transition rules live in SyncFlow and are covered by tests/host/test_sync_flow.cpp.
+  // Asserting here turns a wrong edge into a log line naming both phases, instead of a
+  // screen that silently stops advancing - which is how a broken transition actually
+  // presents to a user, and is indistinguishable from a slow network.
+  if (!anx::SyncFlow::canTransition(phase, next)) {
+    LOG_ERR("AnxSync", "illegal phase transition %d -> %d", static_cast<int>(phase),
+            static_cast<int>(next));
+  }
+  phase = next;
+}
+
 void AnxSyncActivity::finishWithError(const char* why) {
-  phase = Phase::Failed;
+  // Failed is reachable from every phase, and SyncFlow says so; going through
+  // advanceTo keeps that rule in one place rather than special-cased here.
+  advanceTo(Phase::Failed);
   errorLine = why != nullptr ? why : tr(STR_ANX_SYNC_FAILED);
   LOG_ERR("AnxSync", "sync failed: %s", errorLine.c_str());
   requestUpdate();
@@ -148,19 +166,19 @@ void AnxSyncActivity::step() {
               static_cast<unsigned>(local.size()), static_cast<unsigned>(pending.size()));
 
       if (pending.empty()) {
-        phase = Phase::UploadingProgress;
+        advanceTo(Phase::UploadingProgress);
         statusLine = tr(STR_ANX_SYNC_UP_TO_DATE);
         requestUpdate();
         return;
       }
-      phase = Phase::Downloading;
+      advanceTo(Phase::Downloading);
       requestUpdate();
       return;
     }
 
     case Phase::Downloading: {
       if (pendingIndex >= pending.size()) {
-        phase = Phase::UploadingProgress;
+        advanceTo(Phase::UploadingProgress);
         requestUpdate();
         return;
       }
@@ -246,7 +264,7 @@ void AnxSyncActivity::step() {
           progressStore.buildUpload(phoneDoc, anx::ProgressJson::defaultDeviceName(), 0);
 
       if (upload.books.empty()) {
-        phase = Phase::Done;
+        advanceTo(Phase::Done);
         requestUpdate();
         return;
       }
@@ -257,7 +275,7 @@ void AnxSyncActivity::step() {
         // failure: the reading position will be sent next time.
         LOG_ERR("AnxSync", "progress upload failed: %s", anx::AnxWebDavClient::errorString(err));
       }
-      phase = Phase::Done;
+      advanceTo(Phase::Done);
       requestUpdate();
       return;
     }
@@ -270,7 +288,9 @@ void AnxSyncActivity::step() {
 }
 
 void AnxSyncActivity::loop() {
-  if (phase == Phase::Done || phase == Phase::Failed) {
+  // SyncFlow owns what "finished" means, so the terminal set is not spelled out here
+  // as well; a second copy would be the thing that drifts.
+  if (anx::SyncFlow::isTerminal(phase)) {
     if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
         mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       finish();
