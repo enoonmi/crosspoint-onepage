@@ -40,6 +40,11 @@ bool SyncPlan::hasWork() const {
 
 SyncPlan buildSyncPlan(const std::vector<RemoteFile>& remote, const std::vector<LocalFile>& local) {
   SyncPlan plan;
+  // Both output vectors are bounded by the remote entry count, known up front.
+  // Reserving avoids the allocate-copy-free cycle per growth, which fragments
+  // DRAM on the 380KB part.
+  plan.items.reserve(remote.size());
+  plan.ignored.reserve(remote.size());
 
   std::map<std::string, const LocalFile*> localByName;
   for (const LocalFile& file : local) {
