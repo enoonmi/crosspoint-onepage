@@ -18,6 +18,7 @@ void runSyncFlowTests();
 void runSettingsFieldEditTests();
 void runFuzzTests();
 void runTimestampBoundsTests();
+void runNumberBoundsTests();
 
 int main() {
   std::printf("AnxSync host tests (pure logic, no Arduino dependency)\n\n");
@@ -37,5 +38,6 @@ int main() {
   runSettingsFieldEditTests();
   runFuzzTests();
   runTimestampBoundsTests();
+  runNumberBoundsTests();
   return anxtest::summary();
 }
