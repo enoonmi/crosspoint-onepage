@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include <AnxSyncFlow.h>
 #include <AnxSyncPlan.h>
 
 #include "activities/Activity.h"
@@ -43,14 +44,11 @@ class AnxSyncActivity final : public Activity {
   void render(RenderLock&&) override;
 
  private:
-  enum class Phase {
-    NeedWifi,  // waiting for the WiFi picker
-    Listing,   // PROPFIND in flight
-    Downloading,
-    UploadingProgress,
-    Done,
-    Failed,
-  };
+  // The phase enum lives in SyncFlow so the transition rules can be tested on the
+  // host; see lib/AnxSync/AnxSyncFlow.h. A second copy here would let the two drift,
+  // and the drift would be invisible - the Activity would simply do something the
+  // tested model forbids.
+  using Phase = anx::SyncFlow::Phase;
 
   Phase phase = Phase::NeedWifi;
   std::string statusLine;
@@ -65,6 +63,17 @@ class AnxSyncActivity final : public Activity {
 
   /** Advance one step. Called from loop(); keeps each call bounded. */
   void step();
+
+  /**
+   * Move to `next`, logging when SyncFlow says that edge does not exist.
+   *
+   * The rules are tested on the host; this is where they meet the running code. A
+   * wrong edge becomes a log line naming both phases rather than a screen that
+   * silently stops advancing.
+   *
+   * Not used by onEnter(), which is a reset rather than a transition.
+   */
+  void advanceTo(Phase next);
   void startSync();
   void finishWithError(const char* why);
   void onWifiReady(bool connected);
