@@ -1,0 +1,101 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace anx {
+
+/**
+ * Encoding and decoding for `/.crosspoint/anx_progress.bin`.
+ *
+ * Why this is separate from AnxProgressStore
+ * ------------------------------------------
+ * The journal is a hand-rolled binary format: a magic, a version, a count, then
+ * one length-prefixed record per book. Every part of it is easy to get subtly
+ * wrong - a byte order, an off-by-one in the length check, a count that does not
+ * match the records - and every such mistake produces a file that either fails to
+ * load or, worse, loads with scrambled entries.
+ *
+ * AnxProgressStore needs HalStorage, so it cannot run on the host. Splitting the
+ * codec out means the byte-level behaviour can be tested directly, which is what
+ * `tests/host/test_journal_codec.cpp` does. The store keeps only the file I/O.
+ *
+ * Format (little-endian throughout)
+ * ---------------------------------
+ *   header:  'A' 'N' 'X' 'P'  version(1)  entryCount(u16)
+ *   entry:   pathLen(u16)  flags(u8)  updatedAt(i64)  percentageAsFloatBits(u32)
+ *            path(pathLen bytes, not NUL terminated)
+ *
+ * `flags` is reserved and written as 0; decoding ignores its value so a future
+ * writer can use it without a format break.
+ */
+class JournalCodec {
+ public:
+  /** One book's last known position, as stored. */
+  struct Record {
+    std::string filePath;
+    int64_t updatedAt = 0;
+    double percentage = 0.0;
+  };
+
+  /** Format identity. A file with a different magic is not ours. */
+  static constexpr uint8_t kMagic[4] = {'A', 'N', 'X', 'P'};
+  static constexpr uint8_t kVersion = 1;
+  /** magic + version. The count follows and is part of the header proper. */
+  static constexpr size_t kHeaderSize = 5;
+  /**
+   * Longest path the encoder writes. A longer one is truncated; Anx Reader never
+   * produces a book name anywhere near this.
+   */
+  static constexpr size_t kMaxPathLen = 255;
+  /** Fixed bytes per record, excluding the path itself. */
+  static constexpr size_t kRecordOverhead = 2 + 1 + 8 + 4;
+
+  /**
+   * Serialise `records` into the journal byte layout.
+   *
+   * Deterministic: the same input always yields the same bytes, so a test can
+   * assert exact output rather than round-tripping and hoping.
+   */
+  static std::string encode(const std::vector<Record>& records);
+
+  /** Why a decode stopped, for logging and for tests. */
+  enum class DecodeStatus {
+    Ok,
+    /** Empty input, or shorter than the 7-byte header. */
+    TooShort,
+    /** The first four bytes are not kMagic. */
+    BadMagic,
+    /** The version byte is not kVersion. */
+    UnsupportedVersion,
+    /**
+     * The file ended part-way through a record. Records decoded before that point
+     * are still returned: a torn tail is what a power loss during save leaves, and
+     * the earlier entries are still valid.
+     */
+    Truncated,
+  };
+
+  /**
+   * Decode a journal.
+   *
+   * On `Truncated` the records that did fit are returned and `status` says why
+   * parsing stopped. On the other failures `out` is empty.
+   */
+  static DecodeStatus decode(const char* data, size_t size, std::vector<Record>& out);
+
+  /** Convenience overload for tests and callers holding a std::string. */
+  static DecodeStatus decode(const std::string& blob, std::vector<Record>& out) {
+    return decode(blob.data(), blob.size(), out);
+  }
+
+  /** Human-readable name for a status, for log lines. */
+  static const char* statusName(DecodeStatus status);
+
+ private:
+  JournalCodec() = delete;
+};
+
+}  // namespace anx
