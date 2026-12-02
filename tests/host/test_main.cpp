@@ -14,6 +14,7 @@ void runPropfindTruncationTests();
 void runJournalCodecTests();
 void runCredentialUrlTests();
 void runWebDavStatusTests();
+void runSyncFlowTests();
 
 int main() {
   std::printf("AnxSync host tests (pure logic, no Arduino dependency)\n\n");
@@ -29,5 +30,6 @@ int main() {
   runJournalCodecTests();
   runCredentialUrlTests();
   runWebDavStatusTests();
+  runSyncFlowTests();
   return anxtest::summary();
 }
