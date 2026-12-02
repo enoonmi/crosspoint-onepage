@@ -54,6 +54,26 @@ class JournalCodec {
   static constexpr size_t kRecordOverhead = 2 + 1 + 8 + 4;
 
   /**
+   * The range a stored timestamp must fall in, inclusive.
+   *
+   * Zero is allowed: it is the "no timestamp known" sentinel, written when a position
+   * is recorded before the clock has been set.
+   *
+   * The upper bound is 2100-01-01T00:00:00Z. Nothing a real device writes comes close,
+   * and a value above it - or a negative one - is a corrupted record rather than a
+   * position. Accepting one is worse than rejecting it: the timestamp decides which
+   * side wins each merge, so a record stamped INT64_MAX wins every comparison forever
+   * and its book can never be updated again, while one stamped negative loses forever.
+   * Both present to the user as "sync silently does nothing".
+   *
+   * Exposed as constants rather than a helper function so AnxProgressJson can enforce
+   * the same bounds without a cross-module call; the check itself lives in each
+   * decoder, next to the cast it protects.
+   */
+  static constexpr int64_t kMinPlausibleTimestamp = 0;
+  static constexpr int64_t kMaxPlausibleTimestamp = 4102444800LL;  // 2100-01-01T00:00:00Z
+
+  /**
    * Serialise `records` into the journal byte layout.
    *
    * Deterministic: the same input always yields the same bytes, so a test can
@@ -71,19 +91,22 @@ class JournalCodec {
     /** The version byte is not kVersion. */
     UnsupportedVersion,
     /**
-     * A record's percentage is not a finite value in [0,1].
+     * A record's percentage is not a finite value in [0,1], or its timestamp is
+     * outside the plausible range above.
      *
      * The percentage is stored as raw float bits, so a corrupted journal - a bad
      * write, a full card, a power loss - can decode to NaN, infinity or an absurd
      * value. Accepting it would put a position into a book's progress file that the
-     * reader cannot render and the phone cannot merge.
+     * reader cannot render and the phone cannot merge. The timestamp has the same
+     * problem from the other side: it decides which side wins each merge, so a
+     * saturating value latches a book and a negative one dooms it.
      *
      * Rejecting the file is deliberate rather than skipping the record: if one entry
      * is untrustworthy the rest are too, and the caller already recovers from a
      * rejected journal by starting fresh - the next sync rebuilds it from the books.
      *
-     * tests/host/test_fuzz.cpp found this by flipping every byte of a real journal and
-     * checking what the decoder accepted.
+     * tests/host/test_fuzz.cpp found the percentage half by flipping every byte of a
+     * real journal; test_timestamp_bounds.cpp pins the timestamp half.
      */
     Corrupt,
     /**
