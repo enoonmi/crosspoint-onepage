@@ -97,7 +97,11 @@ void testRoundTripPreservesValues() {
       makeRecord("file/a.epub", 1000, 0.25),
       makeRecord("file/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.epub", 1700000000, 0.0),
       makeRecord("file/c.epub", 0, 1.0),
-      makeRecord("file/d.epub", -1, 0.5),  // negative timestamps survive
+      // A negative timestamp used to be listed here, on the grounds that encode and
+      // decode should be lossless. They no longer are, deliberately: the timestamp
+      // decides which side wins each merge, so a record stamped negative loses every
+      // comparison and its book never updates again. test_timestamp_bounds.cpp pins
+      // the rejection; this round trip now covers only values a device can write.
       makeRecord("file/中文书名.epub", 123456789, 0.333),
   };
 
@@ -233,16 +237,22 @@ void testStatusNamesAreDistinct() {
 
   // Log lines print these; two statuses sharing a name would make a real failure
   // indistinguishable from a benign one in the device log.
+  //
+  // The array length drives the loops rather than a hard-coded count: Corrupt was
+  // added to the enum after this check was written, and a literal 5 would have
+  // silently skipped it.
   const char* names[] = {
       JournalCodec::statusName(JournalCodec::DecodeStatus::Ok),
       JournalCodec::statusName(JournalCodec::DecodeStatus::TooShort),
       JournalCodec::statusName(JournalCodec::DecodeStatus::BadMagic),
       JournalCodec::statusName(JournalCodec::DecodeStatus::UnsupportedVersion),
+      JournalCodec::statusName(JournalCodec::DecodeStatus::Corrupt),
       JournalCodec::statusName(JournalCodec::DecodeStatus::Truncated),
   };
-  for (size_t i = 0; i < 5; ++i) {
+  constexpr size_t count = sizeof(names) / sizeof(names[0]);
+  for (size_t i = 0; i < count; ++i) {
     ANX_CHECK_MSG(names[i] != nullptr && names[i][0] != '\0', "status name is empty");
-    for (size_t j = i + 1; j < 5; ++j) {
+    for (size_t j = i + 1; j < count; ++j) {
       ANX_CHECK_MSG(std::strcmp(names[i], names[j]) != 0, "two statuses share a name");
     }
   }
