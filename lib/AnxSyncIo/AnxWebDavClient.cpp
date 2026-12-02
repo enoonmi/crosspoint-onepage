@@ -13,6 +13,7 @@
 #include <new>
 
 #include "AnxCredentialStore.h"
+#include "AnxMemoryBudget.h"
 #include "AnxPathMap.h"
 #include "AnxPropfindParser.h"
 
@@ -23,14 +24,14 @@
 
 namespace {
 
-constexpr int HTTP_BUF_SIZE = 4096;
+constexpr int HTTP_BUF_SIZE = static_cast<int>(anx::MemoryBudget::kHttpBufferSize);
 constexpr int HTTP_TIMEOUT_MS = 60000;
-constexpr size_t READ_CHUNK = 2048;
-// PROPFIND bodies are small (a few KB for a few hundred books). Cap the
-// collection so a misconfigured server pointing at something huge cannot
-// exhaust the heap.
-constexpr size_t MAX_RESPONSE = 256 * 1024;
-constexpr uint32_t MIN_HEAP_FOR_TLS = 40000;
+constexpr size_t READ_CHUNK = anx::MemoryBudget::kReadChunk;
+// Bodies this feature reads: a PROPFIND multistatus for the book folder, and the
+// progress document. See AnxMemoryBudget.h for why the cap is 64KB and not 256KB,
+// and for the TLS threshold - both are constraints that fail in a confusing way
+// when wrong, so they live in one testable place.
+constexpr size_t MAX_RESPONSE = anx::MemoryBudget::kMaxResponse;
 
 /** Growable response buffer used by the event handler. */
 struct ResponseBuffer {
@@ -159,8 +160,21 @@ AnxWebDavClient::Error AnxWebDavClient::checkConfigured() {
     LOG_ERR("AnxSync", "server not configured");
     return NOT_CONFIGURED;
   }
-  if (ESP.getFreeHeap() < MIN_HEAP_FOR_TLS) {
-    LOG_ERR("AnxSync", "insufficient heap for TLS: %u", static_cast<unsigned>(ESP.getFreeHeap()));
+  const uint32_t freeHeap = static_cast<uint32_t>(ESP.getFreeHeap());
+  if (!anx::MemoryBudget::allowsTls(freeHeap)) {
+    LOG_ERR("AnxSync", "insufficient heap for TLS: %u (need %u)", static_cast<unsigned>(freeHeap),
+            static_cast<unsigned>(anx::MemoryBudget::kMinHeapForTls));
+    return LOW_MEMORY;
+  }
+  // A session that passes the TLS gate but cannot hold a full-size response would
+  // start, then die mid-parse if the server sent a large multistatus - surfacing as
+  // a parse error or an NPE rather than as "low memory". Reporting it here keeps the
+  // failure legible. This is not fatal for the small progress document, but a sync
+  // always begins with the listing, so the gate belongs at the start.
+  if (!anx::MemoryBudget::canHoldFullResponse(freeHeap)) {
+    LOG_ERR("AnxSync", "heap %u cannot hold a %u-byte response alongside TLS (need %u)",
+            static_cast<unsigned>(freeHeap), static_cast<unsigned>(anx::MemoryBudget::kMaxResponse),
+            static_cast<unsigned>(anx::MemoryBudget::kPeakSessionBytes));
     return LOW_MEMORY;
   }
   return OK;
