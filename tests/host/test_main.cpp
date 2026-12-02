@@ -12,6 +12,7 @@ void runScanMetadataTests();
 void runMemoryBudgetTests();
 void runPropfindTruncationTests();
 void runJournalCodecTests();
+void runCredentialUrlTests();
 
 int main() {
   std::printf("AnxSync host tests (pure logic, no Arduino dependency)\n\n");
@@ -25,5 +26,6 @@ int main() {
   runMemoryBudgetTests();
   runPropfindTruncationTests();
   runJournalCodecTests();
+  runCredentialUrlTests();
   return anxtest::summary();
 }
