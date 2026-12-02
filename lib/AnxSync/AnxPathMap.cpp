@@ -34,9 +34,17 @@ bool endsWithNoCase(const std::string& value, const char* suffix) {
   return true;
 }
 
-/** Split on '/' and drop empty segments. */
+/** Split on '/' and drop empty segments.
+ *
+ * `reserve` before the loop: the device is a 380KB-RAM part and each vector
+ * growth allocates a block twice the size, copies, then frees the old one - three
+ * heap operations that fragment DRAM. A path has at most one segment per couple of
+ * characters, so `size()/2 + 1` is a safe upper bound and over-reserving by a few
+ * bytes is far cheaper than repeated reallocation.
+ */
 std::vector<std::string> splitPath(const std::string& path) {
   std::vector<std::string> parts;
+  parts.reserve(path.size() / 2 + 1);
   std::string current;
   for (char c : path) {
     if (c == '/' || c == '\\') {
