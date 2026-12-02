@@ -25,13 +25,6 @@ bool ciEqual(const char* a, const char* b, size_t n) {
   return true;
 }
 
-/** Case-insensitive "does haystack start with needle" over a bounded buffer. */
-bool startsWithNoCase(const char* hay, size_t hayLen, const char* needle) {
-  const size_t n = std::strlen(needle);
-  if (hayLen < n) return false;
-  return ciEqual(hay, needle, n);
-}
-
 /**
  * Locate the local name of a tag: the part after any namespace prefix.
  * "D:getlastmodified" -> ("getlastmodified", 15)
@@ -60,24 +53,22 @@ bool localNameEquals(const LocalName& name, const char* expected) {
 }
 
 /**
- * Advance past the opening tag beginning at `p` (which points at '<').
- * Returns a pointer just past the closing '>' of that tag, or nullptr if the
- * buffer ends first. Handles self-closing tags the same way — the caller checks
- * whether the character before '>' was '/'.
+ * Advance past one tag, including attributes, ending after the closing '>'.
+ * Sets `selfClosing` when the tag ends in "/>".
+ * Returns nullptr when the tag is unterminated.
  */
 const char* skipTag(const char* p, const char* end, bool& selfClosing) {
   selfClosing = false;
   if (p >= end || *p != '<') return nullptr;
-  const char* q = p + 1;
-  while (q < end && *q != '>') {
-    if (q + 1 < end && q[0] == '/' && q[1] == '>') {
-      selfClosing = true;
-      return q + 2;
+  const char* scan = p + 1;
+  while (scan < end) {
+    if (*scan == '>') {
+      selfClosing = (scan > p + 1 && scan[-1] == '/');
+      return scan + 1;
     }
-    ++q;
+    ++scan;
   }
-  if (q >= end) return nullptr;
-  return q + 1;
+  return nullptr;
 }
 
 /** Skip whitespace and XML declaration / comments / PIs before a tag. */
