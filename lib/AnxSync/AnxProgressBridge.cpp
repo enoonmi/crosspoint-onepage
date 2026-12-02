@@ -97,6 +97,10 @@ int ProgressBridge::mergeFromPhone(const ProgressDocument& document,
                                    const std::vector<BookProgress>& deviceEntries,
                                    std::vector<std::string>& outWinners) {
   outWinners.clear();
+  // Bounded by the phone's entry count, which is known up front. Reserving avoids
+  // the allocate-copy-free cycle each growth does, which fragments DRAM on the
+  // 380KB part.
+  outWinners.reserve(document.books.size());
   int updates = 0;
 
   for (const BookProgress& phone : document.books) {
@@ -129,6 +133,9 @@ ProgressDocument ProgressBridge::buildUploadDocument(const std::vector<BookProgr
   doc.schema = ProgressJson::kSchemaVersion;
   doc.device = deviceName.empty() ? std::string(ProgressJson::defaultDeviceName()) : deviceName;
   doc.updatedAt = now;
+
+  // At most one upload entry per device entry.
+  doc.books.reserve(deviceEntries.size());
 
   for (const BookProgress& device : deviceEntries) {
     // Only report positions this device is authoritative about: if the phone has
