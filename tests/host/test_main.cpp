@@ -17,6 +17,7 @@ void runWebDavStatusTests();
 void runSyncFlowTests();
 void runSettingsFieldEditTests();
 void runFuzzTests();
+void runTimestampBoundsTests();
 
 int main() {
   std::printf("AnxSync host tests (pure logic, no Arduino dependency)\n\n");
@@ -35,5 +36,6 @@ int main() {
   runSyncFlowTests();
   runSettingsFieldEditTests();
   runFuzzTests();
+  runTimestampBoundsTests();
   return anxtest::summary();
 }
