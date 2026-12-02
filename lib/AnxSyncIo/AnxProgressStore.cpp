@@ -176,13 +176,17 @@ bool AnxProgressStore::load() {
   // Decoding is a pure function, tested on the host. Truncated is not fatal here:
   // a power loss during save leaves a valid head and a short tail, and keeping the
   // records that did decode beats discarding the whole journal. The other statuses
-  // mean the file is not ours or is a version we cannot read.
+  // mean the file is not ours, is a version we cannot read, or holds a record whose
+  // percentage is not a usable value - in all three cases starting from an empty
+  // journal is safer than trusting any of it, and the next sync rebuilds it from the
+  // books themselves.
   std::vector<anx::JournalCodec::Record> records;
   const anx::JournalCodec::DecodeStatus status = anx::JournalCodec::decode(blob, records);
 
   if (status == anx::JournalCodec::DecodeStatus::TooShort ||
       status == anx::JournalCodec::DecodeStatus::BadMagic ||
-      status == anx::JournalCodec::DecodeStatus::UnsupportedVersion) {
+      status == anx::JournalCodec::DecodeStatus::UnsupportedVersion ||
+      status == anx::JournalCodec::DecodeStatus::Corrupt) {
     LOG_ERR("AnxSync", "journal unreadable: %s", anx::JournalCodec::statusName(status));
     return false;
   }
